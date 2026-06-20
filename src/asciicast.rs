@@ -229,27 +229,42 @@ pub fn clip(
     events: impl Iterator<Item = Result<Event>> + Send,
     start: Option<f64>,
     end: Option<f64>,
-) -> impl Iterator<Item = Result<Event>> + Send {
+    initial_size: (u16, u16),
+) -> (Box<dyn Iterator<Item = Result<Event>> + Send>, (u16, u16)) {
     let start_time = start.map(|s| Duration::from_micros((s * 1_000_000.0) as u64));
     let end_time = end.map(|e| Duration::from_micros((e * 1_000_000.0) as u64));
     let offset = start_time.unwrap_or(Duration::from_micros(0));
 
-    events.filter_map(move |event| {
-        event.map_or_else(
-            |e| Some(Err(e)),
-            |event| {
-                let after_start = start_time.map_or(true, |st| event.time >= st);
-                let before_end = end_time.map_or(true, |et| event.time <= et);
+    let mut collected: Vec<Result<Event>> = Vec::new();
+    let mut current_size = initial_size;
 
-                if after_start && before_end {
-                    let time = event.time - offset;
-                    Some(Ok(Event { time, ..event }))
+    for event in events {
+        match event {
+            Ok(event) => {
+                let before_start = start_time.map_or(false, |st| event.time < st);
+
+                if before_start {
+                    if let EventData::Resize(cols, rows) = event.data {
+                        current_size = (cols, rows);
+                    }
                 } else {
-                    None
+                    let before_end = end_time.map_or(true, |et| event.time <= et);
+
+                    if before_end {
+                        let time = event.time - offset;
+                        collected.push(Ok(Event { time, ..event }));
+                    } else {
+                        break;
+                    }
                 }
-            },
-        )
-    })
+            }
+            Err(e) => {
+                collected.push(Err(e));
+            }
+        }
+    }
+
+    (Box::new(collected.into_iter()), current_size)
 }
 
 pub fn encoder(version: Version) -> Option<Box<dyn Encoder>> {
@@ -639,8 +654,10 @@ mod tests {
             ))
         });
 
-        let events = output(super::clip(events.into_iter(), Some(1.0), Some(3.0)));
+        let (events, size) = super::clip(events.into_iter(), Some(1.0), Some(3.0), (80, 24));
+        let events = output(events);
 
+        assert_eq!(size, (80, 24));
         assert_eq!(events.len(), 3);
         assert_eq!(
             events[0],
@@ -670,8 +687,10 @@ mod tests {
             ))
         });
 
-        let events = output(super::clip(events.into_iter(), Some(1.0), None));
+        let (events, size) = super::clip(events.into_iter(), Some(1.0), None, (80, 24));
+        let events = output(events);
 
+        assert_eq!(size, (80, 24));
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0],
@@ -697,8 +716,10 @@ mod tests {
             ))
         });
 
-        let events = output(super::clip(events.into_iter(), None, Some(1.0)));
+        let (events, size) = super::clip(events.into_iter(), None, Some(1.0), (80, 24));
+        let events = output(events);
 
+        assert_eq!(size, (80, 24));
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0],
@@ -723,8 +744,10 @@ mod tests {
             ))
         });
 
-        let events = output(super::clip(events.into_iter(), None, None));
+        let (events, size) = super::clip(events.into_iter(), None, None, (80, 24));
+        let events = output(events);
 
+        assert_eq!(size, (80, 24));
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0],
@@ -749,9 +772,79 @@ mod tests {
             ))
         });
 
-        let events = output(super::clip(events.into_iter(), Some(5.0), None));
+        let (events, size) = super::clip(events.into_iter(), Some(5.0), None, (80, 24));
+        let events = output(events);
 
+        assert_eq!(size, (80, 24));
         assert_eq!(events.len(), 0);
+    }
+
+    #[test]
+    fn clip_tracks_resize_before_start() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "hello".to_owned())),
+            Ok(Event::resize(Duration::from_micros(500_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "world".to_owned())),
+            Ok(Event::output(Duration::from_micros(2_000_000), "foo".to_owned())),
+        ];
+
+        let (events, size) = super::clip(events.into_iter(), Some(1.5), None, (80, 24));
+        let events = output(events);
+
+        assert_eq!(size, (120, 40));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            (Duration::from_micros(500_000), "foo".to_owned())
+        );
+    }
+
+    #[test]
+    fn clip_tracks_multiple_resizes_before_start() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::resize(Duration::from_micros(100_000), (100, 30))),
+            Ok(Event::resize(Duration::from_micros(200_000), (120, 40))),
+            Ok(Event::resize(Duration::from_micros(300_000), (150, 50))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "after".to_owned())),
+        ];
+
+        let (_, size) = super::clip(events.into_iter(), Some(0.5), None, (80, 24));
+
+        assert_eq!(size, (150, 50));
+    }
+
+    #[test]
+    fn clip_preserves_resize_within_range() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "before".to_owned())),
+            Ok(Event::resize(Duration::from_micros(500_000), (100, 30))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "inside1".to_owned())),
+            Ok(Event::resize(Duration::from_micros(1_500_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(2_000_000), "inside2".to_owned())),
+            Ok(Event::output(Duration::from_micros(3_000_000), "after".to_owned())),
+        ];
+
+        let (events_iter, size) = super::clip(events.into_iter(), Some(0.2), Some(2.5), (80, 24));
+        let events: Vec<Result<Event>> = events_iter.collect();
+
+        assert_eq!(size, (80, 24));
+        assert_eq!(events.len(), 4);
+
+        let e1 = events[0].as_ref().unwrap();
+        assert_eq!(e1.time, Duration::from_micros(300_000));
+        assert!(matches!(e1.data, EventData::Resize(100, 30)));
+
+        let e2 = events[1].as_ref().unwrap();
+        assert_eq!(e2.time, Duration::from_micros(800_000));
+        assert!(matches!(e2.data, EventData::Output(ref s) if s == "inside1"));
+
+        let e3 = events[2].as_ref().unwrap();
+        assert_eq!(e3.time, Duration::from_micros(1_300_000));
+        assert!(matches!(e3.data, EventData::Resize(120, 40)));
+
+        let e4 = events[3].as_ref().unwrap();
+        assert_eq!(e4.time, Duration::from_micros(1_800_000));
+        assert!(matches!(e4.data, EventData::Output(ref s) if s == "inside2"));
     }
 
     fn output(events: impl Iterator<Item = Result<Event>>) -> Vec<(Duration, String)> {

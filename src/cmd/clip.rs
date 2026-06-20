@@ -15,12 +15,15 @@ impl cli::Clip {
         let output_path = self.get_output_path();
         let cast = asciicast::open_from_path(&*input_path)?;
         let version = cast.version;
-        let header = cast.header;
-        let events = asciicast::clip(cast.events, self.start, self.end);
+        let mut header = cast.header;
+        let initial_size = (header.term_cols, header.term_rows);
+        let (events, clip_size) = asciicast::clip(cast.events, self.start, self.end, initial_size);
+        header.term_cols = clip_size.0;
+        header.term_rows = clip_size.1;
         let cast = asciicast::Asciicast {
             version,
             header,
-            events: Box::new(events),
+            events,
         };
         let mut encoder = self.get_encoder();
         let mut output_file = self.open_output_file(output_path)?;
