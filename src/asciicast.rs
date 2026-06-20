@@ -241,21 +241,22 @@ pub fn clip(
     for event in events {
         match event {
             Ok(event) => {
-                let before_start = start_time.map_or(false, |st| event.time < st);
+                let at_or_before_start = start_time.map_or(false, |st| event.time <= st);
 
-                if before_start {
+                if at_or_before_start {
                     if let EventData::Resize(cols, rows) = event.data {
                         current_size = (cols, rows);
                     }
-                } else {
-                    let before_end = end_time.map_or(true, |et| event.time <= et);
+                }
 
-                    if before_end {
-                        let time = event.time - offset;
-                        collected.push(Ok(Event { time, ..event }));
-                    } else {
-                        break;
-                    }
+                let after_start = start_time.map_or(true, |st| event.time >= st);
+                let before_end = end_time.map_or(true, |et| event.time <= et);
+
+                if after_start && before_end {
+                    let time = event.time - offset;
+                    collected.push(Ok(Event { time, ..event }));
+                } else if !before_end {
+                    break;
                 }
             }
             Err(e) => {
@@ -845,6 +846,102 @@ mod tests {
         let e4 = events[3].as_ref().unwrap();
         assert_eq!(e4.time, Duration::from_micros(1_800_000));
         assert!(matches!(e4.data, EventData::Output(ref s) if s == "inside2"));
+    }
+
+    #[test]
+    fn clip_header_uses_size_at_start_ignoring_later_resizes() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::resize(Duration::from_micros(100_000), (100, 30))),
+            Ok(Event::resize(Duration::from_micros(200_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "at1s".to_owned())),
+            Ok(Event::resize(Duration::from_micros(1_500_000), (200, 60))),
+            Ok(Event::output(Duration::from_micros(2_000_000), "at2s".to_owned())),
+        ];
+
+        let (events_iter, size) =
+            super::clip(events.into_iter(), Some(0.5), Some(2.5), (80, 24));
+        let events: Vec<Result<Event>> = events_iter.collect();
+
+        assert_eq!(size, (120, 40));
+        assert_eq!(events.len(), 3);
+
+        let e1 = events[0].as_ref().unwrap();
+        assert_eq!(e1.time, Duration::from_micros(500_000));
+        assert!(matches!(e1.data, EventData::Output(ref s) if s == "at1s"));
+
+        let e2 = events[1].as_ref().unwrap();
+        assert_eq!(e2.time, Duration::from_micros(1_000_000));
+        assert!(matches!(e2.data, EventData::Resize(200, 60)));
+
+        let e3 = events[2].as_ref().unwrap();
+        assert_eq!(e3.time, Duration::from_micros(1_500_000));
+        assert!(matches!(e3.data, EventData::Output(ref s) if s == "at2s"));
+    }
+
+    #[test]
+    fn clip_no_resize_events_preserves_initial_size() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "a".to_owned())),
+            Ok(Event::output(Duration::from_micros(1_000_000), "b".to_owned())),
+            Ok(Event::output(Duration::from_micros(2_000_000), "c".to_owned())),
+        ];
+
+        let (_, size) = super::clip(events.into_iter(), Some(0.5), Some(1.5), (80, 24));
+
+        assert_eq!(size, (80, 24));
+    }
+
+    #[test]
+    fn clip_start_at_zero_uses_initial_size_even_with_later_resize() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "a".to_owned())),
+            Ok(Event::resize(Duration::from_micros(500_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "b".to_owned())),
+        ];
+
+        let (_, size) = super::clip(events.into_iter(), Some(0.0), None, (80, 24));
+
+        assert_eq!(size, (80, 24));
+    }
+
+    #[test]
+    fn clip_resize_exactly_at_start_is_included_in_events() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "a".to_owned())),
+            Ok(Event::resize(Duration::from_micros(1_000_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(2_000_000), "b".to_owned())),
+        ];
+
+        let (events_iter, size) =
+            super::clip(events.into_iter(), Some(1.0), None, (80, 24));
+        let events: Vec<Result<Event>> = events_iter.collect();
+
+        assert_eq!(size, (120, 40));
+        assert_eq!(events.len(), 2);
+
+        let e1 = events[0].as_ref().unwrap();
+        assert_eq!(e1.time, Duration::from_micros(0));
+        assert!(matches!(e1.data, EventData::Resize(120, 40)));
+
+        let e2 = events[1].as_ref().unwrap();
+        assert_eq!(e2.time, Duration::from_micros(1_000_000));
+        assert!(matches!(e2.data, EventData::Output(ref s) if s == "b"));
+    }
+
+    #[test]
+    fn clip_empty_result_still_reports_correct_size_at_start() {
+        let events: Vec<Result<Event>> = vec![
+            Ok(Event::output(Duration::from_micros(0), "a".to_owned())),
+            Ok(Event::resize(Duration::from_micros(500_000), (120, 40))),
+            Ok(Event::output(Duration::from_micros(1_000_000), "b".to_owned())),
+        ];
+
+        let (events_iter, size) =
+            super::clip(events.into_iter(), Some(2.0), Some(3.0), (80, 24));
+        let events: Vec<Result<Event>> = events_iter.collect();
+
+        assert_eq!(size, (120, 40));
+        assert_eq!(events.len(), 0);
     }
 
     fn output(events: impl Iterator<Item = Result<Event>>) -> Vec<(Duration, String)> {
