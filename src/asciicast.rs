@@ -225,6 +225,33 @@ pub fn accelerate(
     })
 }
 
+pub fn clip(
+    events: impl Iterator<Item = Result<Event>> + Send,
+    start: Option<f64>,
+    end: Option<f64>,
+) -> impl Iterator<Item = Result<Event>> + Send {
+    let start_time = start.map(|s| Duration::from_micros((s * 1_000_000.0) as u64));
+    let end_time = end.map(|e| Duration::from_micros((e * 1_000_000.0) as u64));
+    let offset = start_time.unwrap_or(Duration::from_micros(0));
+
+    events.filter_map(move |event| {
+        event.map_or_else(
+            |e| Some(Err(e)),
+            |event| {
+                let after_start = start_time.map_or(true, |st| event.time >= st);
+                let before_end = end_time.map_or(true, |et| event.time <= et);
+
+                if after_start && before_end {
+                    let time = event.time - offset;
+                    Some(Ok(Event { time, ..event }))
+                } else {
+                    None
+                }
+            },
+        )
+    })
+}
+
 pub fn encoder(version: Version) -> Option<Box<dyn Encoder>> {
     match version {
         Version::One => None,
@@ -594,6 +621,137 @@ mod tests {
             events[4],
             (Duration::from_micros(5_500_000), "quux".to_owned())
         );
+    }
+
+    #[test]
+    fn clip_start_and_end() {
+        let events = [
+            (0u64, "foo"),
+            (1_000_000, "bar"),
+            (2_000_000, "baz"),
+            (3_000_000, "qux"),
+            (4_000_000, "quux"),
+        ]
+        .map(|(time, output)| {
+            Ok(Event::output(
+                Duration::from_micros(time),
+                output.to_owned(),
+            ))
+        });
+
+        let events = output(super::clip(events.into_iter(), Some(1.0), Some(3.0)));
+
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0],
+            (Duration::from_micros(0), "bar".to_owned())
+        );
+        assert_eq!(
+            events[1],
+            (Duration::from_micros(1_000_000), "baz".to_owned())
+        );
+        assert_eq!(
+            events[2],
+            (Duration::from_micros(2_000_000), "qux".to_owned())
+        );
+    }
+
+    #[test]
+    fn clip_start_only() {
+        let events = [
+            (0u64, "foo"),
+            (1_000_000, "bar"),
+            (2_000_000, "baz"),
+        ]
+        .map(|(time, output)| {
+            Ok(Event::output(
+                Duration::from_micros(time),
+                output.to_owned(),
+            ))
+        });
+
+        let events = output(super::clip(events.into_iter(), Some(1.0), None));
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            (Duration::from_micros(0), "bar".to_owned())
+        );
+        assert_eq!(
+            events[1],
+            (Duration::from_micros(1_000_000), "baz".to_owned())
+        );
+    }
+
+    #[test]
+    fn clip_end_only() {
+        let events = [
+            (0u64, "foo"),
+            (1_000_000, "bar"),
+            (2_000_000, "baz"),
+        ]
+        .map(|(time, output)| {
+            Ok(Event::output(
+                Duration::from_micros(time),
+                output.to_owned(),
+            ))
+        });
+
+        let events = output(super::clip(events.into_iter(), None, Some(1.0)));
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            (Duration::from_micros(0), "foo".to_owned())
+        );
+        assert_eq!(
+            events[1],
+            (Duration::from_micros(1_000_000), "bar".to_owned())
+        );
+    }
+
+    #[test]
+    fn clip_no_bounds() {
+        let events = [
+            (0u64, "foo"),
+            (1_000_000, "bar"),
+        ]
+        .map(|(time, output)| {
+            Ok(Event::output(
+                Duration::from_micros(time),
+                output.to_owned(),
+            ))
+        });
+
+        let events = output(super::clip(events.into_iter(), None, None));
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            (Duration::from_micros(0), "foo".to_owned())
+        );
+        assert_eq!(
+            events[1],
+            (Duration::from_micros(1_000_000), "bar".to_owned())
+        );
+    }
+
+    #[test]
+    fn clip_empty_result() {
+        let events = [
+            (0u64, "foo"),
+            (1_000_000, "bar"),
+        ]
+        .map(|(time, output)| {
+            Ok(Event::output(
+                Duration::from_micros(time),
+                output.to_owned(),
+            ))
+        });
+
+        let events = output(super::clip(events.into_iter(), Some(5.0), None));
+
+        assert_eq!(events.len(), 0);
     }
 
     fn output(events: impl Iterator<Item = Result<Event>>) -> Vec<(Duration, String)> {

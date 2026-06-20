@@ -215,6 +215,28 @@ pub enum Commands {
       Downloads a remote recording and converts it to the latest asciicast format (v3)"
     )]
     Convert(Convert),
+
+    /// Extract a time range from a recording.
+    ///
+    /// Creates a new asciicast file containing only the events within the specified time range. The timing is adjusted so the new recording starts from time 0.
+    #[clap(
+        about = "Extract a time range from a recording",
+        long_about,
+        after_help = "\x1b[1;4mExamples\x1b[0m:
+
+  asciinema clip input.cast output.cast --start 10 --end 60
+      Extracts from 10s to 60s of the recording
+
+  asciinema clip input.cast output.cast --start 5
+      Extracts from 5s to the end of the recording
+
+  asciinema clip input.cast output.cast --end 30
+      Extracts from the beginning to 30s of the recording
+
+  asciinema clip input.cast - --start 10 --end 60
+      Extracts and writes to stdout"
+    )]
+    Clip(Clip),
 }
 
 #[derive(Debug, Args)]
@@ -598,6 +620,52 @@ pub struct Convert {
     pub output: String,
 
     /// Specify the format for the converted recording. The default is asciicast-v3. If the output file path ends with .txt, the txt format will be selected automatically unless this option is explicitly specified.
+    #[arg(
+        short = 'f',
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        help = "Output file format [default: asciicast-v3]",
+        long_help
+    )]
+    pub output_format: Option<Format>,
+
+    /// Overwrite the output file if it already exists. By default, asciinema will refuse to overwrite existing files to prevent accidental data loss. Has no effect when writing to stdout ('-').
+    #[arg(
+        long,
+        help = "Overwrite the output file if it already exists",
+        long_help
+    )]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct Clip {
+    /// The source recording to clip. Can be a local file path, HTTP(S) URL for remote files, or '-' to read from standard input. Remote URLs allow clipping recordings directly from the web without need for manual downloading. Supported input formats include asciicast v1, v2 and v3.
+    pub input: String,
+
+    /// The output path for the clipped recording. Can be a file path or '-' to write to standard output.
+    pub output: String,
+
+    /// Start time in seconds. Only events at or after this time will be included.
+    #[arg(
+        long,
+        value_name = "SECS",
+        help = "Start time in seconds",
+        long_help
+    )]
+    pub start: Option<f64>,
+
+    /// End time in seconds. Only events at or before this time will be included.
+    #[arg(
+        long,
+        value_name = "SECS",
+        help = "End time in seconds",
+        long_help
+    )]
+    pub end: Option<f64>,
+
+    /// Specify the format for the clipped recording. The default is asciicast-v3. If the output file path ends with .txt, the txt format will be selected automatically unless this option is explicitly specified.
     #[arg(
         short = 'f',
         long,
